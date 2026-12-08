@@ -1,4 +1,5 @@
 from realm_tools.robot_lib.hambot import HamBot
+from collections import deque
 import math
 
 class MyRobot(HamBot):
@@ -323,3 +324,136 @@ class MyRobot(HamBot):
                 return "WF"
         else:
             return "DONE"
+
+    def to_rc(self, cell_id, width = 5):
+        row = cell_id // width
+        col = cell_id % width
+        return row, col
+
+    def to_cell(self, row, col, width = 5):
+        return row * width + col
+
+    def to_expanded(self, cell_id, width = 5):
+        # Convert to rc if cell id given
+        row, col = self.to_rc(cell_id, width)
+        if col == -1:
+            col = row % 5
+            row = row // 5
+        return row * 2 + 1, col * 2 + 1
+
+    def build_wavefront_grid(self, map, width = 5, height = 5):
+        grid = [[0 for _ in range(width * 2 + 1)] for _ in range(height * 2 + 1)]
+        for cell_id, walls in map.items():
+            row, col = self.to_expanded(cell_id, width)
+            # Adds walls to the grid based on the provided map
+            grid[row - 1][col] = walls[0]
+            grid[row][col + 1] = walls[1]
+            grid[row + 1][col] = walls[2]
+            grid[row][col - 1] = walls[3]
+
+            # Diagonals to cells will always be counted as walls in expanded map, so we can set them to 1
+            grid[row - 1][col - 1] = 1
+            grid[row - 1][col + 1] = 1
+            grid[row + 1][col - 1] = 1
+            grid[row + 1][col + 1] = 1
+        return grid
+
+    def print_wavefront_grid(self, grid):
+        for row in grid:
+            print(" ".join("## " if cell == 1 else "   " if cell == 0 else str(cell).zfill(2) + ' ' for cell in row))
+
+    def wavefront_fill(self,grid, goal_rc):
+        gr, gc = goal_rc
+
+        grid[gr][gc] = 2  # Set the goal cell to 2
+
+        Q = deque()
+        Q.append((gr, gc))
+
+        # Valid moves, North, East, South, West
+        moves = (-1, 0), (0, 1), (1, 0), (0, -1)
+
+        while Q:
+            # Pop next cell from queue
+            r, c = Q.popleft()
+            # Evaluates all valid moves
+            for dr, dc in moves:
+                # Calulate new row and column from the move
+                nr, nc = r + dr, c + dc
+                # If new cell is in grid and empty
+                if 0 <= nr < len(grid) and 0 <= nc < len(grid[0]) and grid[nr][nc] == 0:
+                    # Fill new cell with value of current cell + 1
+                    grid[nr][nc] = grid[r][c] + 1
+                    # Add new cell to queue for further evaluation
+                    Q.append((nr, nc))
+    
+    def expanded_path(self, grid, start_rc, goal_rc):
+        sr, sc = start_rc
+        gr, gc = goal_rc
+
+        path = []
+        current_cell = (sr, sc)
+
+        # Valid moves, North, East, South, West
+        moves = (-1, 0), (0, 1), (1, 0), (0, -1)
+
+        # Trace wavefront values from start to goal
+        while current_cell != (gr, gc):
+            r, c = current_cell
+            path.append(current_cell)
+            # Find the neighbor one step closer to goal
+            for dr, dc in moves:
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < len(grid) and 0 <= nc < len(grid[0]) and grid[nr][nc] == grid[r][c] - 1:
+                    next_cell = (nr, nc)
+                    break
+            if next_cell is None or grid[next_cell[0]][next_cell[1]] >= grid[r][c]:
+                print("Goal not reachable from start cell.")
+                break  # No valid next cell or no progress can be made
+            current_cell = next_cell
+
+        path.append((gr, gc))  # Add the goal cell to the path
+        return path
+
+    def expanded_path_to_cells(self, path):
+        cell_ids = []
+        i = 0
+        for r, c in path:
+            if i % 2 == 0:  # Only convert every other cell in the expanded path to cell IDs
+                cell_id = ((r - 1) // 2, (c - 1) // 2)
+                cell_ids.append(cell_id)
+            i += 1
+        return cell_ids
+
+    def follow_path(self, path_rcs):
+        previous_cell = None
+        for cell in path_rcs:
+            next_cell = cell
+            if previous_cell is None:
+                previous_cell = next_cell
+                continue
+
+            compass = self.get_compass_reading()
+                        
+            # Determine the direction to turn based on the relative position of the next cell
+            if next_cell[0] > previous_cell[0]:  # Move down
+                delta = -90 - compass
+            elif next_cell[0] < previous_cell[0]:  # Move up
+                delta = 90 - compass
+            elif next_cell[1] > previous_cell[1]:  # Move right
+                delta = 0 - compass
+            elif next_cell[1] < previous_cell[1]:  # Move left
+                delta = 180 - compass
+
+            # Normalize delta to be within [-180, 180]
+            if delta > 180:
+                delta -= 360
+            elif delta < -180:
+                delta += 360
+
+            # Turn the robot to face the next cell
+            self.turn_pid_compass(delta)
+            
+            # Move straight to the next cell
+            self.move_pid_encoder(1)  # Assuming each cell is 0.5 meters apart
+            previous_cell = next_cell
